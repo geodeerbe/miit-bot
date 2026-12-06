@@ -1,8 +1,10 @@
 import requests
-from datetime import datetime, timezone
+import json
+from datetime import datetime
+from bs4 import BeautifulSoup
 
-API_BASE = "https://d1.vish-app.ru/api/v1"
-GROUP_CODE = "ЭПИ-111"
+GROUP_ID = "216019"
+API_URL = f"https://miit.ru/api/timetable/{GROUP_ID}"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -10,20 +12,17 @@ HEADERS = {
 }
 
 def fetch_html():
-    url = f"{API_BASE}/schedule?group={GROUP_CODE}"
-    print(f"Запрашиваю расписание: {url}")
-    
-    resp = requests.get(url, headers=HEADERS, timeout=60)
+    print(f"Запрашиваю расписание с сайта: {API_URL}")
+    resp = requests.get(API_URL, headers=HEADERS, timeout=60)
     resp.raise_for_status()
     return resp.text
 
 def parse_schedule(raw_data) -> dict:
-    import json
     data = json.loads(raw_data)
     schedule = {}
 
-    for lesson in data.get("list", []):
-        date_str = lesson.get("date", "")[:10]
+    for lesson in data:
+        date_str = lesson.get("eventStartDateTime", "")[:10]
         if not date_str:
             continue
         try:
@@ -31,26 +30,44 @@ def parse_schedule(raw_data) -> dict:
         except ValueError:
             continue
 
-        subject_dict = lesson.get("subject", {})
-        subject = subject_dict.get("ru", "") if isinstance(subject_dict, dict) else str(subject_dict)
+        subject = lesson.get("text", "").strip()
+        lesson_type = lesson.get("textTitle", "").strip()
 
-        type_dict = lesson.get("lessonType", {})
-        lesson_type = type_dict.get("label", {}).get("ru", "") if isinstance(type_dict, dict) else ""
+        start = lesson.get("slotStartDisplay", "")
+        end = lesson.get("slotEndDisplay", "")
+        time_str = f"{start} — {end}" if start and end else ""
 
-        start_time = lesson.get("startAt", "")
-        end_time = lesson.get("endAt", "")
-        time_str = ""
-        if start_time and end_time:
-            time_str = f"{start_time[11:16]} — {end_time[11:16]}"
+        room = ""
+        rooms_xml = lesson.get("roomsXml", "")
+        if rooms_xml:
+            soup = BeautifulSoup(rooms_xml, "html.parser")
+            room_tag = soup.find("name")
+            if room_tag:
+                room = room_tag.text
+
+        teacher = ""
+        lecturers_xml = lesson.get("lecturersXml", "")
+        if lecturers_xml:
+            soup = BeautifulSoup(lecturers_xml, "html.parser")
+            teacher_tag = soup.find("short_fio")
+            if teacher_tag:
+                teacher = teacher_tag.text
+
+        groups = []
+        groups_xml = lesson.get("edGroupsXml", "")
+        if groups_xml:
+            soup = BeautifulSoup(groups_xml, "html.parser")
+            for g in soup.find_all("name"):
+                groups.append(g.text)
 
         lesson_info = {
-            "number": lesson.get("number", 0),
+            "number": lesson.get("slotNumber", 0),
             "time": time_str,
             "type": lesson_type,
             "subject": subject,
-            "teacher": lesson.get("teacher", ""), 
-            "room": lesson.get("room", ""),
-            "groups": [GROUP_CODE], 
+            "teacher": teacher,
+            "room": room,
+            "groups": groups,
         }
         
         if not lesson_info["subject"] and not lesson_info["type"]:
@@ -63,7 +80,6 @@ def parse_schedule(raw_data) -> dict:
     return schedule
 
 if __name__ == "__main__":
-    print(f"Проверяем расписание для группы: {GROUP_CODE}\n")
     try:
         raw = fetch_html()
         schedule = parse_schedule(raw)
@@ -71,6 +87,6 @@ if __name__ == "__main__":
         for d in sorted(schedule.keys()):
             print(f"\n📅 {d.strftime('%d.%m.%Y')}:")
             for lesson in schedule[d]:
-                print(f"  Пара {lesson['number']}: {lesson['subject']} | {lesson['type']} | {lesson['room']} | {lesson['time']}")
+                print(f"  Пара {lesson['number']}: {lesson['subject']} | {lesson['type']} | {lesson['room']} | {lesson['teacher']} | {lesson['time']}")
     except Exception as e:
         print(f"\n❌ ОШИБКА: {e}")
